@@ -12,17 +12,28 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
+import javax.net.ssl.*;
+import java.security.KeyStore;
 
 class TcpSecurityTest {
     @TempDir Path directory;
     Path store,cert;
     ServerMain server;
     Thread thread;
+    SSLContext previousContext;
     final char[] password="academic-test-only".toCharArray();
     @BeforeEach void setup() throws Exception {
         store=directory.resolve("server.p12");cert=directory.resolve("server.crt");
-        keytool("-genkeypair","-alias","server","-keyalg","RSA","-keysize","2048","-validity","2","-dname","CN=Test","-storetype","PKCS12","-keystore",store.toString(),"-storepass",new String(password));
+        keytool("-genkeypair","-alias","server","-keyalg","RSA","-keysize","2048","-validity","2","-dname","CN=localhost","-ext","SAN=dns:localhost","-storetype","PKCS12","-keystore",store.toString(),"-storepass",new String(password));
         keytool("-exportcert","-alias","server","-keystore",store.toString(),"-storepass",new String(password),"-file",cert.toString());
+        var trust = KeyStore.getInstance("PKCS12");
+        try (var in = Files.newInputStream(store)) { trust.load(in,password); }
+        var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(trust);
+        var context = SSLContext.getInstance("TLS");
+        context.init(null,tmf.getTrustManagers(),null);
+        previousContext = SSLContext.getDefault();
+        SSLContext.setDefault(context);
         server=new ServerMain(0,store,password);
         thread=Thread.ofPlatform().start(()->{try{server.serve();}catch(IOException e){throw new UncheckedIOException(e);}});
     }
@@ -31,9 +42,9 @@ class TcpSecurityTest {
         var process=new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(directory.resolve("keytool.log").toFile()).start();
         assertTrue(process.waitFor(30,TimeUnit.SECONDS));assertEquals(0,process.exitValue());
     }
-    @AfterEach void cleanup() throws Exception {if(server!=null)server.close();if(thread!=null)thread.join(3000);}
+    @AfterEach void cleanup() throws Exception {if(server!=null)server.close();if(thread!=null)thread.join(3000);if(previousContext!=null)SSLContext.setDefault(previousContext);}
     ClientMain connect(UUID id,List<String> output) throws Exception {
-        var client=new ClientMain("127.0.0.1",server.port(),cert,id,output::add);client.start();return client;
+        var client=new ClientMain("localhost",server.port(),cert,id,output::add);client.start();return client;
     }
     static void await(BooleanSupplier condition) throws Exception {
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
@@ -49,7 +60,7 @@ class TcpSecurityTest {
             a.replay();await(()->has(bOut,"Rejeitada: replay"));
             a.send(b.id,"NAO_DEVE_SER_ENTREGUE",true);await(()->has(bOut,"autenticacao GCM falhou"));
             assertFalse(has(bOut,"NAO_DEVE_SER_ENTREGUE"));
-            try(var bad=new Socket("127.0.0.1",server.port())) {
+            try(var bad=(SSLSocket)SSLSocketFactory.getDefault().createSocket("localhost",server.port())) {
                 bad.setSoTimeout(3000);new DataOutputStream(bad.getOutputStream()).writeInt(-1);
                 assertEquals(-1,bad.getInputStream().read());
             }
@@ -68,7 +79,24 @@ class TcpSecurityTest {
         Path other=directory.resolve("other.p12"),otherCert=directory.resolve("other.crt");
         keytool("-genkeypair","-alias","server","-keyalg","RSA","-keysize","2048","-validity","2","-dname","CN=Other","-storetype","PKCS12","-keystore",other.toString(),"-storepass",new String(password));
         keytool("-exportcert","-alias","server","-keystore",other.toString(),"-storepass",new String(password),"-file",otherCert.toString());
-        assertThrows(java.security.GeneralSecurityException.class,()->new ClientMain("127.0.0.1",server.port(),otherCert,UUID.randomUUID(),s->{}));
+        assertThrows(java.security.GeneralSecurityException.class,()->new ClientMain("localhost",server.port(),otherCert,UUID.randomUUID(),s->{}));
+    }
+    @Test void tlsRequiresTrustedCertificateCorrectHostnameAndVersion() throws Exception {
+        try (var socket = (SSLSocket) SSLSocketFactory.getDefault().createSocket("localhost",server.port())) {
+            socket.startHandshake();
+            assertEquals("TLSv1.3", socket.getSession().getProtocol());
+        }
+        assertThrows(IOException.class, () -> new ClientMain("127.0.0.1",server.port(),cert,UUID.randomUUID(),s->{}));
+        var empty = KeyStore.getInstance("PKCS12"); empty.load(null,null);
+        var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()); tmf.init(empty);
+        var untrusted = SSLContext.getInstance("TLS"); untrusted.init(null,tmf.getTrustManagers(),null);
+        try (var socket = (SSLSocket) untrusted.getSocketFactory().createSocket("localhost",server.port())) {
+            assertThrows(IOException.class, socket::startHandshake);
+        }
+        try (var socket = (SSLSocket) SSLSocketFactory.getDefault().createSocket("localhost",server.port())) {
+            socket.setEnabledProtocols(new String[]{"TLSv1.2"});
+            assertThrows(IOException.class, socket::startHandshake);
+        }
     }
     record Terminal(Process process,List<String> lines,BufferedWriter input) implements AutoCloseable {
         void command(String command) throws IOException {input.write(command);input.newLine();input.flush();}
@@ -79,7 +107,7 @@ class TcpSecurityTest {
     Terminal terminal(String main,String... args) throws IOException {
         List<String> command=new ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"),"bin","java").toString());
-        command.add("-Dfile.encoding=UTF-8");command.add("-cp");command.add(Path.of("target/classes").toAbsolutePath().toString());command.add(main);command.addAll(List.of(args));
+        command.add("-Dfile.encoding=UTF-8");command.add("-Djavax.net.ssl.trustStore="+store);command.add("-Djavax.net.ssl.trustStorePassword="+new String(password));command.add("-cp");command.add(Path.of("target/classes").toAbsolutePath().toString());command.add(main);command.addAll(List.of(args));
         var builder=new ProcessBuilder(command).redirectErrorStream(true);
         builder.environment().put("MENSAGERIA_STORE_PASSWORD",new String(password));
         var process=builder.start();List<String> lines=new CopyOnWriteArrayList<>();
@@ -90,8 +118,8 @@ class TcpSecurityTest {
         try(var s=terminal("server.ServerMain","0",store.toString())) {
             await(()->has(s.lines,"TCP ouvindo na porta "));
             String port=s.lines.stream().filter(l->l.contains("TCP ouvindo na porta ")).findFirst().orElseThrow().replaceAll(".*porta ","");
-            try(var a=terminal("client.ClientMain","127.0.0.1",port,cert.toString());
-                var b=terminal("client.ClientMain","127.0.0.1",port,cert.toString())) {
+            try(var a=terminal("client.ClientMain","localhost",port,cert.toString());
+                var b=terminal("client.ClientMain","localhost",port,cert.toString())) {
                 await(()->has(a.lines,"Participante disponivel")&&has(b.lines,"Participante disponivel"));
                 String bid=b.lines.stream().filter(l->l.contains("Seu UUID: ")).findFirst().orElseThrow().replaceAll(".*Seu UUID: ","");
                 a.command("listar");await(()->has(a.lines,"Participantes: 1"));
