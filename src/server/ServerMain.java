@@ -9,6 +9,7 @@ import java.security.*;
 import java.security.cert.X509Certificate;
 import java.util.*;
 import java.util.concurrent.*;
+import javax.net.ssl.*;
 
 public final class ServerMain implements AutoCloseable {
     private final ServerSocket listener;
@@ -45,7 +46,13 @@ public final class ServerMain implements AutoCloseable {
         if (!(certificate.getPublicKey() instanceof java.security.interfaces.RSAPublicKey rsa)
                 || rsa.getModulus().bitLength() < 2048)
             throw new GeneralSecurityException("RSA >=2048 necessario");
-        listener = new ServerSocket(port);
+        var kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(ks, password);
+        var context = SSLContext.getInstance("TLSv1.3");
+        context.init(kmf.getKeyManagers(), null, null);
+        var tlsListener = (SSLServerSocket) context.getServerSocketFactory().createServerSocket(port);
+        tlsListener.setEnabledProtocols(new String[] { "TLSv1.3" });
+        listener = tlsListener;
     }
 
     public int port() {
@@ -76,6 +83,7 @@ public final class ServerMain implements AutoCloseable {
         System.out.println("[servidor] Conexao TCP aceita");
         try (socket) {
             socket.setSoTimeout(15000);
+            ((SSLSocket) socket).startHandshake();
             var in = Wire.input(Wire.read(socket.getInputStream()));
             if (in.readUnsignedByte() != Wire.REGISTER)
                 throw new IOException("Registro esperado");

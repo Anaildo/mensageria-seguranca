@@ -8,6 +8,7 @@ import java.nio.file.*;
 import java.security.*;
 import java.security.cert.*;
 import java.util.*;
+import javax.net.ssl.*;
 
 public final class ClientMain implements AutoCloseable {
     public final UUID id;
@@ -30,10 +31,16 @@ public final class ClientMain implements AutoCloseable {
             trusted = (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
         }
         trusted.checkValidity();
-        socket = new Socket();
+        socket = SSLSocketFactory.getDefault().createSocket();
         try {
             socket.connect(new InetSocketAddress(host, port), 5000);
             socket.setSoTimeout(15000);
+            var tls = (SSLSocket) socket;
+            tls.setEnabledProtocols(new String[] { "TLSv1.3" });
+            var parameters = tls.getSSLParameters();
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
+            tls.setSSLParameters(parameters);
+            tls.startHandshake();
             Wire.write(socket.getOutputStream(), Wire.typed(Wire.REGISTER, Wire.pack(out -> {
                 Wire.uuid(out, id);
                 out.write(Crypto.raw(keys.getPublic()));
