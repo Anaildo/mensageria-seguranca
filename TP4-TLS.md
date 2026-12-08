@@ -5,9 +5,11 @@ a cadeia de certificados com os certificados confiáveis padrão da JVM e verifi
 o hostname informado na conexão. A assinatura RSA-PSS e o certificado confiado
 explicitamente pelo cliente continuam no handshake TP3.
 
-Esta etapa ainda não autentica usuários Google: o servidor atual continua
-aceitando registros TP3 após o TLS. A autenticação será adicionada nas próximas
-etapas; não considere esta branch o sistema TP4 completo.
+O protocolo exige autenticação Google depois do TLS e antes de registrar a
+sessão. Em 7/12/2026, a integração foi verificada manualmente com login real e
+certificado Let's Encrypt em dois clientes na mesma máquina. Os testes
+automatizados usam dados e certificados de teste; acesso externo ainda não foi
+verificado. Veja `TP4-TESTES.md` para o roteiro completo.
 
 ## Certificado para a entrega
 
@@ -43,18 +45,26 @@ Compile e teste:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/maven.ps1 -B test
 ```
 
-No servidor, configure a senha do PKCS12 na variável de ambiente
+Gere o classpath das dependências no Windows:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/maven.ps1 -q compile dependency:build-classpath "-Dmdep.outputFile=target/classpath.txt"
+$classpath = "target/classes;$((Get-Content -Raw -Encoding UTF8 target/classpath.txt).Trim())"
+```
+
+No servidor, configure `GOOGLE_CLIENT_ID` e a senha do PKCS12 na variável
 `MENSAGERIA_STORE_PASSWORD` e execute:
 
 ```powershell
-java -cp target/classes server.ServerMain 5050 certs/server.p12
+java -cp $classpath server.ServerMain 5050 certs/server.p12
 ```
 
-No cliente, use o hostname presente no certificado e o certificado público
-conferido para o handshake TP3:
+No cliente, configure `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` conforme
+`docs/google-login.md`, use o hostname presente no certificado e o certificado
+público conferido para o handshake TP3:
 
 ```powershell
-java -cp target/classes client.ClientMain seu-dominio.example 5050 certs/server.crt
+java -cp $classpath client.ClientMain seu-dominio.example 5050 certs/server.crt
 ```
 
 Substitua o exemplo pelo hostname real. Conectar pelo IP, por `localhost` ou
@@ -67,4 +77,4 @@ Os testes geram um certificado temporário para `localhost` e configuram confian
 isolada nos processos de teste. Eles verificam TLS 1.3, rejeição de TLS 1.2,
 hostname incorreto e certificado não confiável, além da regressão do TP3. O
 certificado temporário não comprova a emissão ou instalação de Let's Encrypt;
-isso precisa ser verificado posteriormente com domínio e certificado reais.
+essa instalação foi verificada separadamente no teste manual local.
