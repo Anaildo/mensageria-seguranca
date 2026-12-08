@@ -2,10 +2,13 @@ package comum;
 
 import java.io.*;
 import java.util.UUID;
+import java.nio.ByteBuffer;
+import java.nio.charset.*;
 
 public final class Wire {
     public static final int MAX_FRAME = 65536, MAX_TEXT = 4096;
     public static final int REGISTER = 1, WELCOME = 2, PEERS = 3, MESSAGE = 4, ERROR = 5;
+    public static final int AUTH = 6, AUTH_OK = 7, AUTH_ERROR = 8, MAX_TOKEN = 16384;
 
     private Wire() {
     }
@@ -86,5 +89,23 @@ public final class Wire {
             out.writeByte(type);
             out.write(body);
         });
+    }
+
+    public static byte[] auth(String token) throws IOException {
+        if (token == null) throw new IOException("Token ausente");
+        byte[] value = token.getBytes(StandardCharsets.UTF_8);
+        if (value.length == 0 || value.length > MAX_TOKEN) throw new IOException("Token invalido");
+        return typed(AUTH, pack(out -> blob(out, value)));
+    }
+
+    public static String authToken(DataInputStream in) throws IOException {
+        int length = in.readInt();
+        if (length < 1 || length > MAX_TOKEN) throw new IOException("Token invalido");
+        byte[] value = exact(in, length);
+        end(in);
+        try {
+            return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(value)).toString();
+        } catch (CharacterCodingException e) { throw new IOException("Token invalido", e); }
     }
 }

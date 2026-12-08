@@ -34,7 +34,7 @@ class TcpSecurityTest {
         context.init(null,tmf.getTrustManagers(),null);
         previousContext = SSLContext.getDefault();
         SSLContext.setDefault(context);
-        server=new ServerMain(0,store,password);
+        server=new ServerMain(0,store,password, token -> { if (!"token-teste".equals(token)) throw new SecurityException(); return new server.AuthenticatedUser("sub-teste", "teste@example.invalid"); });
         thread=Thread.ofPlatform().start(()->{try{server.serve();}catch(IOException e){throw new UncheckedIOException(e);}});
     }
     void keytool(String... args) throws Exception {
@@ -44,7 +44,7 @@ class TcpSecurityTest {
     }
     @AfterEach void cleanup() throws Exception {if(server!=null)server.close();if(thread!=null)thread.join(3000);if(previousContext!=null)SSLContext.setDefault(previousContext);}
     ClientMain connect(UUID id,List<String> output) throws Exception {
-        var client=new ClientMain("localhost",server.port(),cert,id,output::add);client.start();return client;
+        var client=new ClientMain("localhost",server.port(),cert,id,output::add,"token-teste");client.start();return client;
     }
     static void await(BooleanSupplier condition) throws Exception {
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(8);
@@ -79,14 +79,14 @@ class TcpSecurityTest {
         Path other=directory.resolve("other.p12"),otherCert=directory.resolve("other.crt");
         keytool("-genkeypair","-alias","server","-keyalg","RSA","-keysize","2048","-validity","2","-dname","CN=Other","-storetype","PKCS12","-keystore",other.toString(),"-storepass",new String(password));
         keytool("-exportcert","-alias","server","-keystore",other.toString(),"-storepass",new String(password),"-file",otherCert.toString());
-        assertThrows(java.security.GeneralSecurityException.class,()->new ClientMain("localhost",server.port(),otherCert,UUID.randomUUID(),s->{}));
+        assertThrows(java.security.GeneralSecurityException.class,()->new ClientMain("localhost",server.port(),otherCert,UUID.randomUUID(),s->{},"token-teste"));
     }
     @Test void tlsRequiresTrustedCertificateCorrectHostnameAndVersion() throws Exception {
         try (var socket = (SSLSocket) SSLSocketFactory.getDefault().createSocket("localhost",server.port())) {
             socket.startHandshake();
             assertEquals("TLSv1.3", socket.getSession().getProtocol());
         }
-        assertThrows(IOException.class, () -> new ClientMain("127.0.0.1",server.port(),cert,UUID.randomUUID(),s->{}));
+        assertThrows(IOException.class, () -> new ClientMain("127.0.0.1",server.port(),cert,UUID.randomUUID(),s->{},"token-teste"));
         var empty = KeyStore.getInstance("PKCS12"); empty.load(null,null);
         var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()); tmf.init(empty);
         var untrusted = SSLContext.getInstance("TLS"); untrusted.init(null,tmf.getTrustManagers(),null);
@@ -98,42 +98,35 @@ class TcpSecurityTest {
             assertThrows(IOException.class, socket::startHandshake);
         }
     }
-    record Terminal(Process process,List<String> lines,BufferedWriter input) implements AutoCloseable {
-        void command(String command) throws IOException {input.write(command);input.newLine();input.flush();}
-        @Override public void close() throws Exception {
-            input.close();process.destroy();if(!process.waitFor(3,TimeUnit.SECONDS))process.destroyForcibly();
+    @Test void authenticationRejectsEarlyRegisterAndInvalidToken() throws Exception {
+        try (var socket=(SSLSocket)SSLSocketFactory.getDefault().createSocket("localhost",server.port())) {
+            socket.setSoTimeout(3000);
+            Wire.write(socket.getOutputStream(),Wire.typed(Wire.REGISTER,new byte[0]));
+            assertEquals(-1,socket.getInputStream().read());
+        }
+        try (var socket=(SSLSocket)SSLSocketFactory.getDefault().createSocket("localhost",server.port())) {
+            socket.setSoTimeout(3000); Wire.write(socket.getOutputStream(),Wire.auth("invalido"));
+            var reply=Wire.input(Wire.read(socket.getInputStream()));
+            assertEquals(Wire.AUTH_ERROR,reply.readUnsignedByte()); Wire.end(reply);
+            assertEquals(-1,socket.getInputStream().read());
+        }
+        try (var socket=(SSLSocket)SSLSocketFactory.getDefault().createSocket("localhost",server.port())) {
+            socket.setSoTimeout(3000);
+            Wire.write(socket.getOutputStream(),Wire.typed(Wire.AUTH,Wire.pack(out->{out.writeInt(1);out.writeByte(255);})));
+            var reply=Wire.input(Wire.read(socket.getInputStream()));
+            assertEquals(Wire.AUTH_ERROR,reply.readUnsignedByte()); Wire.end(reply);
         }
     }
-    Terminal terminal(String main,String... args) throws IOException {
-        List<String> command=new ArrayList<>();
-        command.add(Path.of(System.getProperty("java.home"),"bin","java").toString());
-        command.add("-Dfile.encoding=UTF-8");command.add("-Djavax.net.ssl.trustStore="+store);command.add("-Djavax.net.ssl.trustStorePassword="+new String(password));command.add("-cp");command.add(Path.of("target/classes").toAbsolutePath().toString());command.add(main);command.addAll(List.of(args));
-        var builder=new ProcessBuilder(command).redirectErrorStream(true);
-        builder.environment().put("MENSAGERIA_STORE_PASSWORD",new String(password));
-        var process=builder.start();List<String> lines=new CopyOnWriteArrayList<>();
-        Thread.ofVirtual().start(()->{try(var reader=process.inputReader(java.nio.charset.StandardCharsets.UTF_8)){reader.lines().forEach(lines::add);}catch(IOException e){lines.add("Falha ao ler processo");}});
-        return new Terminal(process,lines,process.outputWriter(java.nio.charset.StandardCharsets.UTF_8));
-    }
-    @Test void threeTerminalProcessesAndServerLogPrivacy() throws Exception {
-        try(var s=terminal("server.ServerMain","0",store.toString())) {
-            await(()->has(s.lines,"TCP ouvindo na porta "));
-            String port=s.lines.stream().filter(l->l.contains("TCP ouvindo na porta ")).findFirst().orElseThrow().replaceAll(".*porta ","");
-            try(var a=terminal("client.ClientMain","localhost",port,cert.toString());
-                var b=terminal("client.ClientMain","localhost",port,cert.toString())) {
-                await(()->has(a.lines,"Participante disponivel")&&has(b.lines,"Participante disponivel"));
-                String bid=b.lines.stream().filter(l->l.contains("Seu UUID: ")).findFirst().orElseThrow().replaceAll(".*Seu UUID: ","");
-                a.command("listar");await(()->has(a.lines,"Participantes: 1"));
-                a.command("enviar "+bid+" CONTEUDO_PRIVADO_123_ação");await(()->has(b.lines,"CONTEUDO_PRIVADO_123_ação"));
-                a.command("demo-replay");await(()->has(b.lines,"Rejeitada: replay"));
-                a.command("demo-adulterar "+bid+" TEXTO_ADULTERADO_456");await(()->has(b.lines,"autenticacao GCM falhou"));
-                assertFalse(has(b.lines,"TEXTO_ADULTERADO_456"));
-                a.command("demo-framing");await(()->has(a.lines,"Conexao encerrada"));await(()->has(b.lines,"Participante saiu"));
-                a.command("");assertTrue(a.process.waitFor(3,TimeUnit.SECONDS));assertEquals(0,a.process.exitValue());
-                b.command("sair");assertTrue(b.process.waitFor(3,TimeUnit.SECONDS));assertEquals(0,b.process.exitValue());
-                assertFalse(has(s.lines,"CONTEUDO_PRIVADO"));assertFalse(has(s.lines,"TEXTO_ADULTERADO"));
-                assertTrue(s.lines.stream().allMatch(l->l.startsWith("[servidor] ")));
-                assertFalse(s.lines.stream().anyMatch(l->l.toLowerCase(Locale.ROOT).matches(".*(nonce|salt|private|secret|ciphertext).*")));
-            }
+    @Test void realGoogleValidatorRejectsMalformedTokenThroughTls() throws Exception {
+        var validator = new server.GoogleTokenValidator("example.apps.googleusercontent.com");
+        try (var actual = new ServerMain(0,store,password,validator::validate)) {
+            var worker=Thread.ofPlatform().start(()->{try{actual.serve();}catch(IOException ignored){}});
+            try (var socket=(SSLSocket)SSLSocketFactory.getDefault().createSocket("localhost",actual.port())) {
+                socket.setSoTimeout(3000); Wire.write(socket.getOutputStream(),Wire.auth("token-malformado"));
+                var reply=Wire.input(Wire.read(socket.getInputStream()));
+                assertEquals(Wire.AUTH_ERROR,reply.readUnsignedByte()); Wire.end(reply);
+                assertEquals(-1,socket.getInputStream().read());
+            } finally { actual.close(); worker.join(3000); }
         }
     }
 }

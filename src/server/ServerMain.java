@@ -15,6 +15,8 @@ public final class ServerMain implements AutoCloseable {
     private final ServerSocket listener;
     private final PrivateKey signing;
     private final X509Certificate certificate;
+    @FunctionalInterface public interface Validator { AuthenticatedUser validate(String token) throws Exception; }
+    private final Validator validator;
     private final Map<UUID, Session> sessions = new LinkedHashMap<>();
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
@@ -25,17 +27,24 @@ public final class ServerMain implements AutoCloseable {
         final UUID id;
         final byte[] key, salt;
         final OutputStream out;
+        final AuthenticatedUser user;
         long seq;
 
-        Session(UUID id, byte[] key, byte[] salt, OutputStream out) {
+        Session(UUID id, byte[] key, byte[] salt, OutputStream out, AuthenticatedUser user) {
             this.id = id;
             this.key = key;
             this.salt = salt;
             this.out = out;
+            this.user = user;
         }
     }
 
     public ServerMain(int port, Path store, char[] password) throws Exception {
+        this(port, store, password, new GoogleTokenValidator(System.getenv("GOOGLE_CLIENT_ID"))::validate);
+    }
+
+    public ServerMain(int port, Path store, char[] password, Validator validator) throws Exception {
+        this.validator = Objects.requireNonNull(validator);
         var ks = KeyStore.getInstance("PKCS12");
         try (var in = Files.newInputStream(store)) {
             ks.load(in, password);
@@ -85,6 +94,17 @@ public final class ServerMain implements AutoCloseable {
             socket.setSoTimeout(15000);
             ((SSLSocket) socket).startHandshake();
             var in = Wire.input(Wire.read(socket.getInputStream()));
+            if (in.readUnsignedByte() != Wire.AUTH) throw new IOException("Autenticacao esperada");
+            AuthenticatedUser user;
+            try {
+                user = Objects.requireNonNull(validator.validate(Wire.authToken(in)));
+                if (user.googleSub() == null || user.googleSub().isBlank()) throw new GeneralSecurityException();
+            } catch (Exception e) {
+                Wire.write(socket.getOutputStream(), Wire.typed(Wire.AUTH_ERROR, new byte[0]));
+                throw new IOException("Autenticacao recusada");
+            }
+            Wire.write(socket.getOutputStream(), Wire.typed(Wire.AUTH_OK, new byte[0]));
+            in = Wire.input(Wire.read(socket.getInputStream()));
             if (in.readUnsignedByte() != Wire.REGISTER)
                 throw new IOException("Registro esperado");
             UUID id = Wire.uuid(in);
@@ -93,7 +113,7 @@ public final class ServerMain implements AutoCloseable {
             byte[] key = Wire.exact(in, 32);
             Wire.end(in);
             Crypto.publicKey(key);
-            session = new Session(id, key, Crypto.random(16), socket.getOutputStream());
+            session = new Session(id, key, Crypto.random(16), socket.getOutputStream(), user);
             synchronized (this) {
                 if (sessions.containsKey(id))
                     throw new IOException("UUID ja conectado");
@@ -214,7 +234,7 @@ public final class ServerMain implements AutoCloseable {
             }));
             server.serve();
         } catch (Exception e) {
-            System.err.println("[servidor] Falha ao iniciar ou atender TCP. Verifique porta, certificado e senha.");
+            System.err.println("[servidor] Falha ao iniciar ou atender. Verifique GOOGLE_CLIENT_ID, porta, certificado e senha.");
             System.exit(1);
         }
     }
