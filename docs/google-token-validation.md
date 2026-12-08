@@ -92,7 +92,7 @@ No Windows (PowerShell):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/maven.ps1 -q compile dependency:build-classpath "-Dmdep.outputFile=target/classpath.txt"
-jshell --class-path "target/classes;$(Get-Content target/classpath.txt)"
+jshell --class-path "target/classes;$((Get-Content -Raw -Encoding UTF8 target/classpath.txt).Trim())"
 ```
 
 Cole a linha abaixo. Ela faz o login e imprime apenas a identidade validada, sem
