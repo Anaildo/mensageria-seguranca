@@ -43,6 +43,15 @@ class SecurityTest {
         };
         assertArrayEquals(new byte[]{1,2,3},Wire.read(fragmented));assertArrayEquals(new byte[]{4},Wire.read(fragmented));
     }
+    @Test void authenticationFramesRejectInvalidSizesAndExtraFields() throws Exception {
+        var input=Wire.input(Wire.auth("x".repeat(Wire.MAX_TOKEN)));
+        assertEquals(Wire.AUTH,input.readUnsignedByte());
+        assertEquals("x".repeat(Wire.MAX_TOKEN),Wire.authToken(input));
+        assertThrows(IOException.class,()->Wire.auth(""));
+        assertThrows(IOException.class,()->Wire.auth("x".repeat(Wire.MAX_TOKEN+1)));
+        assertThrows(IOException.class,()->Wire.authToken(Wire.input(Wire.pack(out->{out.writeInt(1);out.writeByte(65);out.writeByte(0);})))) ;
+        assertThrows(IOException.class,()->Wire.authToken(Wire.input(Wire.pack(out->out.writeInt(Wire.MAX_TOKEN+1)))));
+    }
     @Test void modifiedSignatureAndUntrustedKeyRejected() throws Exception {
         var gen=KeyPairGenerator.getInstance("RSA");gen.initialize(2048);var key=gen.generateKeyPair();var other=gen.generateKeyPair();
         byte[] body={1,2,3},sig=Crypto.sign(key.getPrivate(),body);Crypto.verify(key.getPublic(),body,sig);
