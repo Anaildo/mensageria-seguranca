@@ -51,7 +51,7 @@ Windows (PowerShell):
 $env:GOOGLE_CLIENT_ID = '...apps.googleusercontent.com'
 $env:GOOGLE_CLIENT_SECRET = '...'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/maven.ps1 -q compile dependency:build-classpath "-Dmdep.outputFile=target/classpath.txt"
-java -cp "target/classes;$(Get-Content target/classpath.txt)" client.GoogleLogin
+java -cp "target/classes;$((Get-Content -Raw -Encoding UTF8 target/classpath.txt).Trim())" client.GoogleLogin
 ```
 
 O navegador abre na escolha de conta. Se não abrir, copie o endereço exibido no

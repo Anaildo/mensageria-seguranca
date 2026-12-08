@@ -22,8 +22,9 @@ public final class ClientMain implements AutoCloseable {
     private byte[] lastFrame;
     private final java.util.function.Consumer<String> display;
 
-    public ClientMain(String host, int port, Path cert, UUID id, java.util.function.Consumer<String> display)
+    public ClientMain(String host, int port, Path cert, UUID id, java.util.function.Consumer<String> display, String idToken)
             throws Exception {
+        byte[] auth = Wire.auth(idToken);
         this.id = id;
         this.display = display;
         keys = Crypto.ephemeral();
@@ -41,6 +42,11 @@ public final class ClientMain implements AutoCloseable {
             parameters.setEndpointIdentificationAlgorithm("HTTPS");
             tls.setSSLParameters(parameters);
             tls.startHandshake();
+            Wire.write(socket.getOutputStream(), auth);
+            var reply = Wire.input(Wire.read(socket.getInputStream()));
+            int type = reply.readUnsignedByte();
+            Wire.end(reply);
+            if (type != Wire.AUTH_OK) throw new GeneralSecurityException("Autenticacao recusada");
             Wire.write(socket.getOutputStream(), Wire.typed(Wire.REGISTER, Wire.pack(out -> {
                 Wire.uuid(out, id);
                 out.write(Crypto.raw(keys.getPublic()));
@@ -218,8 +224,10 @@ public final class ClientMain implements AutoCloseable {
             System.out.println("Uso: ClientMain <host> <porta> <certs/server.crt>");
             return;
         }
-        try (var client = new ClientMain(args[0], Integer.parseInt(args[1]), Path.of(args[2]), UUID.randomUUID(),
-                System.out::println);
+        try {
+            String token = GoogleLogin.fromEnvironment(System.out::println).login();
+            try (var client = new ClientMain(args[0], Integer.parseInt(args[1]), Path.of(args[2]), UUID.randomUUID(),
+                System.out::println, token);
                 var console = new BufferedReader(
                         new InputStreamReader(System.in, java.nio.charset.StandardCharsets.UTF_8))) {
             System.out.println("[cliente] Servidor autenticado. Seu UUID: " + client.id);
@@ -257,6 +265,10 @@ public final class ClientMain implements AutoCloseable {
                     System.out.println("[cliente] Nao foi possivel enviar; verifique a conexao");
                 }
             }
+            }
+        } catch (GoogleLoginException e) {
+            System.err.println("[cliente] Falha no login: " + e.reason());
+            System.exit(1);
         } catch (Exception e) {
             System.err.println("[cliente] Conexao/handshake recusado. Verifique host, porta e certificado confiavel.");
             System.exit(1);

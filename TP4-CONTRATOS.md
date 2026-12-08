@@ -1,7 +1,8 @@
 # TP4 — contratos propostos para trabalho paralelo
 
-Estado: proposta para alinhamento entre a dupla. Ainda não implementada. Nomes,
-assinaturas e limites devem ser confirmados antes da integração.
+Estado: AUTH implementado e ligado às classes Google. Foi realizado teste real
+local com uma conta em duas sessões e certificado Let's Encrypt. Teste em duas
+máquinas e com contas diferentes ainda não foi realizado.
 
 ## Responsabilidades
 
@@ -59,7 +60,7 @@ se houver, a dupla deve ajustar o fluxo antes de considerá-lo definitivo.
 
 Cada frame mantém o padrão existente de `Wire`: inteiro de 4 bytes em ordem de
 rede com o tamanho do conteúdo, seguido por um byte de tipo e o corpo. Tipos
-propostos, ainda não implementados:
+implementados:
 
 | Tipo | Valor | Corpo |
 | --- | --- | --- |
