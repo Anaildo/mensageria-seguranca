@@ -2,3 +2,6 @@ target/
 .tools/
 certs/
 *.log
+# Credenciais OAuth baixadas do Google Cloud
+client_secret*.json
+.env
